@@ -20,11 +20,16 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://ccdev:ccdev@db:5432/ccdev
       HOLD_MINUTES: "5"
+      OFFLINE_DATA_DIR: /app/offline_data
+      PACKAGE_TTL_MINUTES: "120"
     depends_on:
       db:
         condition: service_healthy
     ports:
       - "8000:8000"
+    volumes:
+      # 终端本地 SQLite 票包/已用记录/异常队列与签发端密钥，重启容器后仍保留
+      - offlinedata:/app/offline_data
 
   frontend:
     build: ./frontend
@@ -35,3 +40,4 @@ services:
 
 volumes:
   pgdata:
+  offlinedata:

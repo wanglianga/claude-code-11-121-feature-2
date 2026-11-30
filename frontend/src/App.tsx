@@ -5,14 +5,16 @@ import BookingPage from "./pages/BookingPage";
 import OrdersPage from "./pages/OrdersPage";
 import BoxOfficePage from "./pages/BoxOfficePage";
 import CheckInPage from "./pages/CheckInPage";
+import OfflinePage from "./pages/OfflinePage";
 
-type Tab = "booking" | "orders" | "boxoffice" | "checkin";
+type Tab = "booking" | "orders" | "boxoffice" | "checkin" | "offline";
 
 const TABS: { key: Tab; label: string }[] = [
   { key: "booking", label: "观众购票·座图" },
   { key: "orders", label: "观众订单" },
   { key: "boxoffice", label: "售票台" },
   { key: "checkin", label: "检票" },
+  { key: "offline", label: "离线检票台" },
 ];
 
 export default function App() {
@@ -77,6 +79,7 @@ export default function App() {
       {tab === "orders" && <OrdersPage perfId={perfId} setPerfId={setPerfId} />}
       {tab === "boxoffice" && <BoxOfficePage perfId={perfId} setPerfId={setPerfId} onClockTick={refreshClock} />}
       {tab === "checkin" && <CheckInPage perfId={perfId} setPerfId={setPerfId} />}
+      {tab === "offline" && <OfflinePage perfId={perfId} setPerfId={setPerfId} />}
     </div>
   );
 }

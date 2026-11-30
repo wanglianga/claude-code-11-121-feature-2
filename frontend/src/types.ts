@@ -140,3 +140,143 @@ export interface Attendance {
   total_checked: number;
   orders: AttendanceOrder[];
 }
+
+// ---------------- 离线检票 ----------------
+export interface GateTerminalInfo {
+  terminal_code: string;
+  name: string;
+  gate: string;
+  offline: boolean;
+  local_offline_flag: boolean;
+  local_now: string;
+  pending_local_records: number;
+  max_local_seq: number;
+}
+
+export interface OfflinePackage {
+  package_no: string;
+  terminal_code: string;
+  performance_id: number;
+  generation: number;
+  status: string;
+  valid_from: string;
+  valid_until: string;
+  ticket_count: number;
+  used_count?: number;
+  signature: string;
+  signature_ok: boolean;
+  expired_locally?: boolean;
+  downloaded_at?: string;
+  payload?: {
+    tickets: { ticket_code: string; seat_label: string | null }[];
+  };
+}
+
+export interface OfflineScanResult {
+  allowed: boolean;
+  already_checked: boolean;
+  reason: string;
+  ticket_code: string;
+  network: "online" | "offline";
+  terminal_code: string;
+  gate?: string;
+  seat?: string;
+  generation?: number;
+  package_no?: string;
+  local_seq?: number;
+  checked_at?: string;
+  guidance?: string;
+  origin_gate?: string;
+}
+
+export interface LocalRecord {
+  seq: number;
+  kind: string;
+  ticket_code: string | null;
+  package_no: string | null;
+  gate: string | null;
+  event_time: string;
+  synced: number;
+}
+
+export interface LocalException {
+  id: number;
+  kind: string;
+  ticket_code: string | null;
+  reason: string;
+  event_time: string;
+  resolved: number;
+}
+
+export interface TransferEvent {
+  at: string;
+  event: string;
+  detail: string;
+  round: number;
+  guidance?: string;
+}
+
+export interface TicketTransfer {
+  id: number;
+  transfer_no: string;
+  performance_id: number;
+  source_terminal: string;
+  target_terminal: string;
+  generation: number;
+  ticket_count: number;
+  status: string;
+  reason: string;
+  rounds: number;
+  waiting_rounds: number;
+  events: TransferEvent[];
+  created_at: string;
+  sealed_at: string | null;
+  issued_at: string | null;
+}
+
+export interface SyncReport {
+  terminal_code: string;
+  transmitted: number;
+  duplicates: number;
+  accepted_max_seq: number;
+  cleared_local_records: number;
+  remaining_local_records: number;
+  results: { local_seq: number; status: string; note: string }[];
+}
+
+export interface SyncRecord {
+  id: number;
+  terminal_code: string;
+  local_seq: number;
+  generation: number | null;
+  record_type: string;
+  ticket_code: string | null;
+  status: string;
+  note: string;
+  created_at: string;
+  processed_at: string | null;
+}
+
+export interface RefundGuard {
+  id: number;
+  order_id: number;
+  status: string;
+  terminals: string;
+  note: string;
+  created_at: string;
+  ready_at: string | null;
+  done_at: string | null;
+}
+
+export interface LocalView {
+  terminal_code: string;
+  name: string;
+  gate: string;
+  central_offline: boolean;
+  local_offline_flag: boolean;
+  local_now: string;
+  packages: OfflinePackage[];
+  local_records: LocalRecord[];
+  exceptions: LocalException[];
+  transfers: { transfer_no: string; status: string; updated_at: string }[];
+}

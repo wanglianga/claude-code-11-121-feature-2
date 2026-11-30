@@ -91,6 +91,8 @@ temp/
 *.har
 *.sqlite
 *.db
+# 离线终端本地数据与模拟签发端运行时密钥（运行时生成，不入库）
+backend/offline_data/
 *screenshot*.png
 *screenshot*.jpg
 *screenshot*.jpeg

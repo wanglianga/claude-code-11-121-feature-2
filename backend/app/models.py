@@ -8,6 +8,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -221,11 +222,184 @@ class CheckIn(Base):
     performance_id: Mapped[int] = mapped_column(ForeignKey("performance.id"))
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     gate: Mapped[str] = mapped_column(String(32), default="A")
+    # 由哪个终端在哪个离线代次离线放行（在线检票为空），用于离线同步溯源
+    terminal_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    generation: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 终端本地单调序号（离线记录），同步去重与缺口核查依据
+    local_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     ticket: Mapped[Ticket] = relationship(back_populates="checkins")
 
     __table_args__ = (
         UniqueConstraint("ticket_id", name="uq_one_checkin_per_ticket"),
+    )
+
+
+class GateTerminal(Base):
+    """入口终端身份。终端只持有验证公钥，私钥仅在模拟签发端。"""
+
+    __tablename__ = "gate_terminal"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    terminal_code: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(64))
+    gate: Mapped[str] = mapped_column(String(32), index=True)
+    # 离线开关：True 表示该终端处于断网状态，只走本地票包检票
+    offline: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class OfflinePackage(Base):
+    """模拟签发端签给终端的离线检票包（固定场次/终端/有效期/可验票集合）。
+
+    代次 generation 单调递增；同一票在一个代次中只归属一个终端
+    （由 OfflineTicketEntitlement 的部分唯一索引保证）。
+    """
+
+    __tablename__ = "offline_package"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    package_no: Mapped[str] = mapped_column(String(48), unique=True, index=True)
+    terminal_id: Mapped[int] = mapped_column(
+        ForeignKey("gate_terminal.id"), index=True
+    )
+    terminal_code: Mapped[str] = mapped_column(String(32), index=True)
+    performance_id: Mapped[int] = mapped_column(
+        ForeignKey("performance.id"), index=True
+    )
+    generation: Mapped[int] = mapped_column(Integer, index=True)
+    # active 已启用 / sealed 已封存（等待移交或回收）/ superseded 已被新一代取代 /
+    # revoked 回收作废
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)
+    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    valid_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    ticket_count: Mapped[int] = mapped_column(Integer, default=0)
+    # 签发端对包载荷的 Ed25519 签名（hex）
+    signature: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    entitlements: Mapped[list["OfflineTicketEntitlement"]] = relationship(
+        back_populates="package", cascade="all, delete-orphan"
+    )
+
+
+class OfflineTicketEntitlement(Base):
+    """票权归属：票身份 × 离线代次 → 唯一终端/票包。
+
+    活跃归属（active=True）在同代次内对票唯一，杜绝两份权利同时启用。
+    """
+
+    __tablename__ = "offline_ticket_entitlement"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ticket_id: Mapped[int] = mapped_column(ForeignKey("ticket.id"), index=True)
+    ticket_code: Mapped[str] = mapped_column(String(40), index=True)
+    performance_id: Mapped[int] = mapped_column(ForeignKey("performance.id"), index=True)
+    package_id: Mapped[int] = mapped_column(
+        ForeignKey("offline_package.id", ondelete="CASCADE"), index=True
+    )
+    generation: Mapped[int] = mapped_column(Integer, index=True)
+    terminal_code: Mapped[str] = mapped_column(String(32), index=True)
+    # 是否已在该终端本地使用（离线放行）。封存时必须仍为未使用才可移交
+    used: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    # active=True 表示当前有效归属；封存/移交/回收后置 False，成为历史行
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+
+    package: Mapped[OfflinePackage] = relationship(back_populates="entitlements")
+
+    __table_args__ = (
+        # 同代次内，一张票只能有一个活跃归属终端
+        Index(
+            "uq_entitlement_ticket_generation",
+            "ticket_id",
+            "generation",
+            unique=True,
+            postgresql_where="active",
+        ),
+    )
+
+
+class TicketTransfer(Base):
+    """整组票权移交：源终端封存 → 签发端核验 → 目标包启用。"""
+
+    __tablename__ = "ticket_transfer"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    transfer_no: Mapped[str] = mapped_column(String(48), unique=True, index=True)
+    performance_id: Mapped[int] = mapped_column(ForeignKey("performance.id"), index=True)
+    source_terminal: Mapped[str] = mapped_column(String(32), index=True)
+    target_terminal: Mapped[str] = mapped_column(String(32), index=True)
+    generation: Mapped[int] = mapped_column(Integer)
+    ticket_count: Mapped[int] = mapped_column(Integer, default=0)
+    # requested 源端已申请（等待封存确认）/ sealed 源端已封存 /
+    # issued 签发端已核验并签发目标包 / rejected 核验失败 / canceled 取消
+    status: Mapped[str] = mapped_column(String(16), default="requested", index=True)
+    source_package_id: Mapped[int | None] = mapped_column(
+        ForeignKey("offline_package.id"), nullable=True
+    )
+    target_package_id: Mapped[int | None] = mapped_column(
+        ForeignKey("offline_package.id"), nullable=True
+    )
+    reason: Mapped[str] = mapped_column(String(255), default="")
+    # 时间线事件 JSON：记录申请、各轮等待、封存、签发等节点与现场引导
+    events: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    sealed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    issued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class OfflineSyncRecord(Base):
+    """终端恢复后上传的检入/封存记录。单调本地序号去重，缺序号保持待核。"""
+
+    __tablename__ = "offline_sync_record"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    terminal_code: Mapped[str] = mapped_column(String(32), index=True)
+    # 终端本地单调序号
+    local_seq: Mapped[int] = mapped_column(Integer, index=True)
+    generation: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # checkin 检入 / seal 封存
+    record_type: Mapped[str] = mapped_column(String(16))
+    ticket_code: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    payload: Mapped[str] = mapped_column(Text, default="{}")
+    # pending 待核（序号缺口）/ accepted 已采信并落账 / duplicate 重传只计一次 /
+    # rejected 核验拒绝
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    processed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    note: Mapped[str] = mapped_column(String(255), default="")
+
+    __table_args__ = (
+        UniqueConstraint(
+            "terminal_code", "local_seq", name="uq_sync_terminal_seq"
+        ),
+    )
+
+
+class OfflineRefundGuard(Base):
+    """退款守护：存在已发离线票包的订单，退款须先回收票权并核入场事实。"""
+
+    __tablename__ = "offline_refund_guard"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("ticket_order.id"), index=True)
+    # holding 已停止新下载、等待终端回收 / ready 票权已回收且入场事实已核 / done 退款已办结
+    status: Mapped[str] = mapped_column(String(16), default="holding", index=True)
+    # 涉及的终端（逗号分隔），用于等待回收确认
+    terminals: Mapped[str] = mapped_column(String(255), default="")
+    note: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    ready_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    done_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
 

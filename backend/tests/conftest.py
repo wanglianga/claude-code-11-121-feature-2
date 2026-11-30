@@ -1,4 +1,5 @@
 import os
+import shutil
 
 import pytest
 
@@ -6,6 +7,7 @@ os.environ["DATABASE_URL"] = (
     "postgresql+psycopg://ccdev:ccdev@127.0.0.1:5432/ccdev_test"
 )
 os.environ["HOLD_MINUTES"] = "5"
+os.environ["OFFLINE_DATA_DIR"] = "/tmp/ccdev_offline_test"
 
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine  # noqa: E402
@@ -87,3 +89,16 @@ def build_venue(db, rows=("A", "B", "C"), cols=8, aisle_cols=(3, 7),
 @pytest.fixture()
 def venue(db):
     return build_venue(db)
+
+
+@pytest.fixture(autouse=True)
+def reset_offline_stores():
+    """每个用例独立的终端本地库，避免 SQLite 数据与签发密钥串扰。"""
+    from app.config import OFFLINE_DATA_DIR
+    from app.offline import terminal_store
+
+    shutil.rmtree(OFFLINE_DATA_DIR, ignore_errors=True)
+    terminal_store.reset_all_stores()
+    yield
+    terminal_store.reset_all_stores()
+    shutil.rmtree(OFFLINE_DATA_DIR, ignore_errors=True)

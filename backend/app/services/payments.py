@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from .. import clock as clock_svc
 from ..models import Order, OrderSeat, PaymentReceipt, RefundTask, Ticket
+from ..offline import service as off_service
 
 
 class PaymentError(Exception):
@@ -186,34 +187,47 @@ def fail(db: Session, payment_no: str, note: str | None = None) -> dict:
 
 
 def cancel(db: Session, payment_no: str, note: str | None = None) -> dict:
-    """确认撤销。未支付则释放座位；已支付则走退款（停用票、释放座位、退款待办）。"""
+    """确认撤销。未支付则释放座位；已支付则走退款（停用票、释放座位、退款待办）。
+
+    已支付订单若发过离线票包：退款请求先进入守护（停止新下载、等待终端回收票权、
+    核入场事实），不在此立即停用票或释放座位，避免“在线退完款却承诺不了离线旧票作废”。
+    """
     r = _get_receipt(db, payment_no)
     order = db.get(Order, r.order_id)
     now = clock_svc.now(db)
 
     if order.status == "paid":
-        # 已支付后的撤销 = 退款：票停用，座位释放，登记退款待办
-        r.status = "canceled"
-        r.processed_at = now
-        r.note = note or "支付后撤销，办理退款"
-        order.status = "refunded"
-        order.canceled_at = now
-        for t in order.tickets:
-            t.revoked = True
-        for item in order.items:
-            item.active = False
-        db.add(
-            RefundTask(
-                order_id=order.id,
-                payment_id=r.id,
-                amount_cents=r.amount_cents,
-                status="pending",
-                reason="确认撤销已支付订单，退款并停用票、释放座位",
-            )
-        )
-        db.commit()
-        db.refresh(r)
-        return _receipt_dict(r)
+        # 离线票包守护：有离线票权在途时，退款延后到票权回收之后
+        guard = off_service.register_guard_if_offline(db, order)
+        if guard is not None:
+            if guard.status == "holding":
+                off_service._evaluate_all_guards(db)
+                db.refresh(guard)
+            if guard.status == "holding":
+                r.note = (r.note or "") + "；退款在途：等待离线票权终端回收确认"
+                db.commit()
+                db.refresh(r)
+                view = _receipt_dict(r)
+                view["refund_guard"] = {
+                    "status": guard.status,
+                    "terminals": guard.terminals,
+                    "note": guard.note,
+                }
+                return view
+            # guard 已 ready（票权此前已全部回收）：落入正常退款流程
+            if not any(
+                t.revoked for t in order.tickets
+            ):
+                return _do_paid_refund(db, r, order, now, note or "离线票权已回收，办理退款")
+            view = _receipt_dict(r)
+            view["refund_guard"] = {
+                "status": guard.status,
+                "terminals": guard.terminals,
+                "note": guard.note,
+            }
+            return view
+
+        return _do_paid_refund(db, r, order, now, note)
 
     r.status = "canceled"
     r.processed_at = now
@@ -223,6 +237,38 @@ def cancel(db: Session, payment_no: str, note: str | None = None) -> dict:
         order.canceled_at = now
         for item in order.items:
             item.active = False
+    db.commit()
+    db.refresh(r)
+    return _receipt_dict(r)
+
+
+def _do_paid_refund(
+    db: Session, r: PaymentReceipt, order: Order, now, note: str | None
+) -> dict:
+    """已支付订单的标准退款：票停用、座位释放、登记退款待办。"""
+    r.status = "canceled"
+    r.processed_at = now
+    r.note = note or "支付后撤销，办理退款"
+    order.status = "refunded"
+    order.canceled_at = now
+    for t in order.tickets:
+        t.revoked = True
+    for item in order.items:
+        item.active = False
+    # 守护转 ready 时可能已登记退款待办，避免重复建单
+    exists_task = db.scalars(
+        select(RefundTask).where(RefundTask.order_id == order.id)
+    ).first()
+    if exists_task is None:
+        db.add(
+            RefundTask(
+                order_id=order.id,
+                payment_id=r.id,
+                amount_cents=r.amount_cents,
+                status="pending",
+                reason="确认撤销已支付订单，退款并停用票、释放座位",
+            )
+        )
     db.commit()
     db.refresh(r)
     return _receipt_dict(r)
@@ -250,11 +296,29 @@ def process_refund(db: Session, refund_id: int) -> dict:
     task = db.get(RefundTask, refund_id)
     if task is None:
         raise PaymentError("退款待办不存在")
+    # 入口进度与财务结清分离：守护仍在等待票权回收时，财务不得办结
+    blocking = off_service.guard_blocks_refund(db, task.order_id)
+    if blocking is not None:
+        raise PaymentError(
+            f"订单 {task.order_id} 的离线票权尚未回收（{blocking.note}），"
+            "请先封存/回收终端票包并同步，再办理退款"
+        )
     if task.status != "done":
         task.status = "done"
         task.done_at = clock_svc.now(db)
+        # 财务结清时才落退款效果：停用票、释放座位、订单转退款（幂等）
+        order = db.get(Order, task.order_id)
+        if order is not None and order.status != "refunded":
+            order.status = "refunded"
+            order.canceled_at = task.done_at
+            for t in order.tickets:
+                t.revoked = True
+            for item in order.items:
+                item.active = False
         db.commit()
         db.refresh(task)
+        # 财务结清后关闭对应守护
+        off_service.mark_guard_done(db, task.order_id)
     return {
         "id": task.id,
         "order_id": task.order_id,

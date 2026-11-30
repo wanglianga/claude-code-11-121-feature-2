@@ -35,3 +35,50 @@ class ClockSet(BaseModel):
 
 class ClockAdvance(BaseModel):
     minutes: int = Field(ge=1)
+
+
+# ---------------- 离线检票 ----------------
+class OfflineModeRequest(BaseModel):
+    terminal_code: str
+    offline: bool
+
+
+class IssuePackageRequest(BaseModel):
+    terminal_code: str
+    performance_id: int
+    ticket_codes: list[str] | None = None
+    order_id: int | None = None
+    ttl_minutes: int | None = Field(default=None, ge=1)
+
+
+class OfflineScanRequest(BaseModel):
+    terminal_code: str
+    ticket_code: str
+    performance_id: int
+    gate: str | None = None
+
+
+class SealRequest(BaseModel):
+    terminal_code: str
+    package_no: str
+
+
+class TransferRequest(BaseModel):
+    source_terminal: str
+    target_terminal: str
+    performance_id: int
+    reason: str | None = None
+
+
+class TerminalRequest(BaseModel):
+    terminal_code: str
+
+
+class LocalClockRequest(BaseModel):
+    terminal_code: str
+    minutes: int = Field(ge=1)
+
+
+class ResolveExceptionRequest(BaseModel):
+    terminal_code: str
+    exception_id: int

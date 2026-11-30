@@ -1,12 +1,20 @@
 import type {
   Attendance,
   CheckInResult,
+  LocalView,
+  OfflinePackage,
+  OfflineScanResult,
   Order,
   PaymentReceipt,
   Performance,
   RecommendResult,
+  RefundGuard,
   Seat,
+  SyncRecord,
+  SyncReport,
+  TicketTransfer,
   Zone,
+  GateTerminalInfo,
 } from "./types";
 
 const BASE = "/api";
@@ -95,4 +103,95 @@ export const api = {
     }),
   resetClock: () =>
     request<{ now: string }>("/clock/reset", { method: "POST" }),
+
+  // ---------------- 离线检票 ----------------
+  offlineTerminals: () => request<GateTerminalInfo[]>("/offline/terminals"),
+  offlinePublicKey: () =>
+    request<{ algorithm: string; public_key_pem: string }>("/offline/public-key"),
+  setOfflineMode: (terminal_code: string, offline: boolean) =>
+    request<{ terminal_code: string; offline: boolean }>("/offline/mode", {
+      method: "POST",
+      body: JSON.stringify({ terminal_code, offline }),
+    }),
+  restartTerminal: (terminal_code: string) =>
+    request<Record<string, unknown>>("/offline/restart", {
+      method: "POST",
+      body: JSON.stringify({ terminal_code }),
+    }),
+  advanceLocalClock: (terminal_code: string, minutes: number) =>
+    request<{ terminal_code: string; local_now: string }>(
+      "/offline/local-clock/advance",
+      {
+        method: "POST",
+        body: JSON.stringify({ terminal_code, minutes }),
+      }
+    ),
+  offlinePackages: (performance_id?: number, terminal_code?: string) => {
+    const p = new URLSearchParams();
+    if (performance_id) p.set("performance_id", String(performance_id));
+    if (terminal_code) p.set("terminal_code", String(terminal_code));
+    const qs = p.toString();
+    return request<OfflinePackage[]>(
+      "/offline/packages" + (qs ? `?${qs}` : "")
+    );
+  },
+  issuePackage: (body: {
+    terminal_code: string;
+    performance_id: number;
+    ticket_codes?: string[];
+    order_id?: number;
+    ttl_minutes?: number;
+  }) =>
+    request<OfflinePackage>("/offline/packages/issue", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  offlineScan: (body: {
+    terminal_code: string;
+    ticket_code: string;
+    performance_id: number;
+    gate?: string;
+  }) =>
+    request<OfflineScanResult>("/offline/scan", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  sealPackage: (terminal_code: string, package_no: string) =>
+    request<Record<string, unknown>>("/offline/seal", {
+      method: "POST",
+      body: JSON.stringify({ terminal_code, package_no }),
+    }),
+  requestTransfer: (body: {
+    source_terminal: string;
+    target_terminal: string;
+    performance_id: number;
+    reason?: string;
+  }) =>
+    request<TicketTransfer>("/offline/transfers/request", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listTransfers: () => request<TicketTransfer[]>("/offline/transfers"),
+  issueTransfer: (transfer_id: number) =>
+    request<TicketTransfer>(`/offline/transfers/${transfer_id}/issue`, {
+      method: "POST",
+    }),
+  syncTerminal: (terminal_code: string) =>
+    request<SyncReport>("/offline/sync", {
+      method: "POST",
+      body: JSON.stringify({ terminal_code }),
+    }),
+  syncRecords: (terminal_code?: string) =>
+    request<SyncRecord[]>(
+      "/offline/sync-records" +
+        (terminal_code ? `?terminal_code=${terminal_code}` : "")
+    ),
+  localView: (terminal_code: string) =>
+    request<LocalView>(`/offline/local/${terminal_code}`),
+  resolveException: (terminal_code: string, exception_id: number) =>
+    request<Record<string, unknown>>("/offline/exceptions/resolve", {
+      method: "POST",
+      body: JSON.stringify({ terminal_code, exception_id }),
+    }),
+  refundGuards: () => request<RefundGuard[]>("/offline/refund-guards"),
 };
